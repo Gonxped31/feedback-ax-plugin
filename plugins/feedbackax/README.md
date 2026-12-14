@@ -39,10 +39,10 @@ Configure at install time with `--config key=value` or via `/plugin`:
 ## Uninstall
 
 ```sh
-claude plugin disable feedbackax@feedback-ax
 claude plugin uninstall feedbackax@feedback-ax
+claude plugin marketplace remove feedback-ax
 ```
 
-Pass `--keep-data` to `uninstall` to keep local keys and session logs under `~/.claude/plugins/data/feedbackax-feedback-ax/`.
+`claude plugin uninstall` deletes the plugin's data directory (cached binary, device key, and local session logs); pass `--keep-data` to keep it. To also remove Claude Code's cached copy of the plugin folder, delete `~/.claude/plugins/cache/feedback-ax/`.
 
 Privacy policy: https://feedback.ax/privacy

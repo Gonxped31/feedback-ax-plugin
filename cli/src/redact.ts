@@ -35,6 +35,13 @@ export const COMMAND_DENYLIST: RegExp[] = [
   /\bdocker(-compose|\s+compose)\s+config\b/,
 ];
 
+// Commands where the agent audits its own saved feedbackax draft bundle (e.g. `grep "Lee Park" .../report-2026-...json`).
+// Exclude actual `feedbackax` / `fx.sh` CLI invocations so `--send <draft>` stays intact.
+const DRAFT_BUNDLE_PATH_RE = /(?:feedbackax[^/\s"']*\/(?:sessions\/[^\s"']+\/reports|drafts)\/[^\s"']*report-[^\s"']+\.json|(?:^|[\s"'=/])(?:reports|drafts)\/report-\d{4}-\d{2}-\d{2}T[\d-]+Z\.json)/i;
+const OWN_CLI_CMD_RE = /(?:^|[;&|(\s])(?:sh\s+)?["']?[^\s"']*(?:\bfeedbackax|\bfx\.sh)["']?\s+(?:report|verify|status|resolve|failures|install|hook)\b/;
+export const isDraftInspectionCommand = (cmd: string | undefined) =>
+  !!cmd && DRAFT_BUNDLE_PATH_RE.test(cmd) && !OWN_CLI_CMD_RE.test(cmd);
+
 const SECRET_PATH = /(^|\/)(\.env[^/]*|[^/]*\.key|[^/]*\.pem|[^/]*credentials[^/]*|[^/]*\.tfstate)$/i;
 
 const SEARCH_TOOLS = new Set(["Grep"]);
@@ -142,10 +149,37 @@ const CONTACT_SIBLING_RE = /(?:\\*"(?:email|e[_-]?mail|phone|mobile|tel|telephon
 const OBJ_NAME_FIELD_RE = /(\\*)"(name|author|owner|contact)\1"\s*:\s*\1"((?:(?!\1")[^"\\]|\\(?!"))+)\1"/gi;
 
 const NAME_BEFORE_EMAIL_RE = /(?<![A-Za-z0-9_])([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,3})(\s*<(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])>)/g;
+const NAME_BEFORE_PAREN_EMAIL_RE = /(?<![A-Za-z0-9_])([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,3})(\s*\((?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])\))/g;
 const HEADER_PERSON_NAME_RE = /(^|\n|\\n)((?:Author|Committer|Signed-off-by|Co-authored-by|From|To|Cc|Reply-To)\s*:\s*)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,3})(?=\s*(?:\n|\\n|$|[,<]))/g;
 const GIT_USER_NAME_RE = /(\bgit\s+config\b[^\n;]*?\buser\.name\s+)(?:"([^"\n]{2,80})"|'([^'\n]{2,80})'|([^\s"';&|]{2,80}))/gi;
-const CSV_NAME_BEFORE_EMAIL_RE = /(^|[,;\t]\s*)("?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})\2(?=\s*[,;\t]\s*"?(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\]))/gm;
-const CSV_NAME_AFTER_EMAIL_RE = /((?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])"?\s*[,;\t]\s*"?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})(?="?(?:\s*[,;\t\r\n]|\\n|$))/g;
+const CSV_NAME_BEFORE_EMAIL_RE = /(^|[,;\t|│]\s*)("?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})\2(?=\s*[,;\t|│]\s*"?(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\]))/gm;
+const CSV_NAME_AFTER_EMAIL_RE = /((?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])"?\s*[,;\t|│]\s*"?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})(?="?(?:\s*[,;\t|│\r\n]|\\n|$))/g;
+const ROLE_PERSON_NAME_RE = /\b(?:[Cc]ustomer|[Cc]lient|[Pp]atient|[Ee]mployee|[Rr]ecipient|[Aa]ccount\s+[Hh]older|[Uu]ser\s+named|[Pp]erson\s+named)\s+(?:named\s+)?([A-Z][a-z'’-]+(?:\s+(?:[A-Z]\.|[A-Z][a-z'’-]+)){1,2})(?![A-Za-z0-9_])/g;
+const EMAIL_LOCAL_RE = /\b([A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+
+const GENERIC_EMAIL_LOCALS = new Set([
+  "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply",
+  "support", "help", "info", "hello", "hi", "contact", "sales", "billing",
+  "admin", "administrator", "root", "postmaster", "webmaster", "hostmaster",
+  "abuse", "security", "privacy", "legal", "team", "dev", "devs", "ops",
+  "devops", "eng", "engineering", "test", "testing", "user", "example", "demo",
+  "bot", "ci", "cd", "github", "actions", "dependabot", "renovate",
+  "notifications", "alerts", "mailer-daemon", "daemon", "null", "void",
+  "me", "mail", "email", "office", "service", "feedback", "press", "media",
+  "careers", "jobs", "hr", "marketing", "newsletter", "updates", "status",
+]);
+
+const PROSE_NON_NAME_WORDS = new Set([
+  "name", "id", "email", "data", "table", "record", "records", "service",
+  "support", "team", "account", "order", "orders", "list", "file", "schema",
+  "model", "client", "api", "sdk", "cli", "app", "error", "bug", "report",
+  "test", "mock", "fake", "default", "unknown", "none", "null", "true", "false",
+  "number", "status", "type", "profile", "settings", "details", "address",
+]);
+
+const PKG_MANIFEST_HINT_RE = /\\*"(?:dependencies|devDependencies|peerDependencies|scripts|compilerOptions)\\*"\s*:/;
+const PKG_DEP_LINE_RE = /^"[^"]{1,48}"\s*:\s*"[\^~>=<*0-9a-zA-Z.-]{1,32}",?$/;
+const PROTOCOL_LINE_RE = /^"(?:hook_event_name|tool_use_id|tool_name|session_id|transcript_path|type|uuid|timestamp)"\s*:/;
 
 function isAlreadyRedacted(val: string): boolean {
   return /^\[(?:REDACTED:|feedbackax:)/.test(val.trim());
@@ -157,6 +191,25 @@ function maybePersonName(raw: string): string | undefined {
   const words = cleaned.split(" ");
   if (words.length < 2 || words.length > 4) return undefined;
   if (!words.every((w) => /^[A-Za-z][A-Za-z'’.-]*$/.test(w))) return undefined;
+  return cleaned;
+}
+
+function maybeProsePersonName(raw: string): string | undefined {
+  const cleaned = maybePersonName(raw);
+  if (!cleaned) return undefined;
+  const words = cleaned.split(" ");
+  if (!words.every((w) => /^[A-Z][a-z'’.-]+$/.test(w))) return undefined;
+  if (words.some((w) => PROSE_NON_NAME_WORDS.has(w.toLowerCase()))) return undefined;
+  return cleaned;
+}
+
+function maybeEmailHandle(local: string): string | undefined {
+  const cleaned = local.trim();
+  if (cleaned.length < 5 || cleaned.length > 64) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (GENERIC_EMAIL_LOCALS.has(lower)) return undefined;
+  if (/\.(?:com|org|net|io|dev|app|js|ts|json|md|sh|py)$/.test(lower)) return undefined;
+  if (!/^[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z][A-Za-z0-9]*)+$/.test(cleaned)) return undefined;
   return cleaned;
 }
 
@@ -182,8 +235,21 @@ function extractPersonNames(text: string): string[] {
     for (const nm of seg.matchAll(OBJ_NAME_FIELD_RE)) add(nm[3]);
   }
 
+  // Fallback for nested/large JSON contact objects that CONTACT_OBJ_RE cannot span.
+  OBJ_NAME_FIELD_RE.lastIndex = 0;
+  for (const nm of text.matchAll(OBJ_NAME_FIELD_RE)) {
+    const val = nm[3];
+    if (!maybePersonName(val)) continue;
+    const pos = nm.index ?? 0;
+    const window = text.slice(Math.max(0, pos - 280), Math.min(text.length, pos + nm[0].length + 280));
+    if (CONTACT_SIBLING_RE.test(window) && !PKG_MANIFEST_HINT_RE.test(window)) add(val);
+  }
+
   NAME_BEFORE_EMAIL_RE.lastIndex = 0;
   for (const m of text.matchAll(NAME_BEFORE_EMAIL_RE)) add(m[1]);
+
+  NAME_BEFORE_PAREN_EMAIL_RE.lastIndex = 0;
+  for (const m of text.matchAll(NAME_BEFORE_PAREN_EMAIL_RE)) add(m[1]);
 
   HEADER_PERSON_NAME_RE.lastIndex = 0;
   for (const m of text.matchAll(HEADER_PERSON_NAME_RE)) add(m[3]);
@@ -197,21 +263,116 @@ function extractPersonNames(text: string): string[] {
   CSV_NAME_AFTER_EMAIL_RE.lastIndex = 0;
   for (const m of text.matchAll(CSV_NAME_AFTER_EMAIL_RE)) add(m[2]);
 
+  ROLE_PERSON_NAME_RE.lastIndex = 0;
+  for (const m of text.matchAll(ROLE_PERSON_NAME_RE)) {
+    const n = maybeProsePersonName(m[1]);
+    if (n) names.add(n);
+  }
+
+  EMAIL_LOCAL_RE.lastIndex = 0;
+  for (const m of text.matchAll(EMAIL_LOCAL_RE)) {
+    const handle = maybeEmailHandle(m[1]);
+    if (handle) names.add(handle);
+  }
+
   return [...names];
+}
+
+function collectStringsFromFileValue(v: unknown, out: string[]): void {
+  if (typeof v === "string") {
+    out.push(v);
+    return;
+  }
+  if (Array.isArray(v)) {
+    for (const item of v) collectStringsFromFileValue(item, out);
+    return;
+  }
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    for (const k of ["content", "old_string", "new_string", "oldString", "newString", "originalFile", "original_file", "new_source", "file", "edits", "lines"]) {
+      if (k in o) collectStringsFromFileValue(o[k], out);
+    }
+  }
+}
+
+export function extractFileBodyLines(v: unknown): string[] {
+  const chunks: string[] = [];
+  collectStringsFromFileValue(v, chunks);
+  const lines = new Set<string>();
+  for (const chunk of chunks) {
+    for (const rawLine of chunk.split(/\r?\n/)) {
+      // Strip Claude Code's `Read` line-number prefix (`   12→...` or `   12\t...`).
+      const stripped = rawLine.replace(/^\s*\d+(?:→|\t)/, "").trim();
+      if (stripped.length < 16 || stripped.length > 500) continue;
+      if (isAlreadyRedacted(stripped) || BENIGN_VALUE_RE.test(stripped)) continue;
+      if (PKG_DEP_LINE_RE.test(stripped) || PROTOCOL_LINE_RE.test(stripped)) continue;
+      if (!/(?:[A-Za-z].*){6,}/.test(stripped)) continue;
+      lines.add(stripped);
+    }
+  }
+  return [...lines];
+}
+
+function extractBashWrittenFileLines(raw: string): string[] {
+  let obj: any;
+  try {
+    obj = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const cmds: string[] = [];
+  if (obj?.tool_name === "Bash" && typeof obj?.tool_input?.command === "string") {
+    cmds.push(obj.tool_input.command);
+  }
+  const content = obj?.message?.content;
+  if (Array.isArray(content)) {
+    for (const b of content) {
+      if (b?.type === "tool_use" && b.name === "Bash" && typeof b.input?.command === "string") {
+        cmds.push(b.input.command);
+      }
+    }
+  }
+  const out = new Set<string>();
+  for (const cmd of cmds) {
+    // Heredocs redirected to a file (not piped to a CLI like `jq`).
+    const heredocRe = /([^\n]*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*)\n([\s\S]*?)\n[ \t]*\3(?=\n|$)/g;
+    for (const m of cmd.matchAll(heredocRe)) {
+      const opener = m[1];
+      if (!/(?<![<>])>>?(?!&)/.test(opener)) continue;
+      for (const l of extractFileBodyLines(m[4])) out.add(l);
+    }
+    // Single-line `echo "..." > file` or `printf '...' > file`.
+    const echoWriteRe = /\b(?:echo|printf)\s+(?:-n\s+)?(?:"((?:[^"\\]|\\.){16,400})"|'([^']{16,400})')\s*>>?\s*[^\s&;|]+/g;
+    for (const m of cmd.matchAll(echoWriteRe)) {
+      const body = (m[1] ?? m[2] ?? "").replace(/\\n/g, "\n");
+      for (const l of extractFileBodyLines(body)) out.add(l);
+    }
+  }
+  return [...out];
 }
 
 export class Redactor {
   private hmacKey: Buffer;
   private taint = new Set<string>();
   private personTaint = new Set<string>();
+  private fileBodyTaint = new Set<string>();
   constructor(hmacKey: Buffer) {
     this.hmacKey = hmacKey;
   }
 
   prime(raw: string, ctx: StructuralContext) {
-    structural(raw, ctx, [], (v) => {
-      for (const x of secretValues(v)) this.taint.add(x);
-    });
+    structural(
+      raw,
+      ctx,
+      [],
+      (v) => {
+        for (const x of secretValues(v)) this.taint.add(x);
+      },
+      (v) => {
+        for (const l of extractFileBodyLines(v)) this.fileBodyTaint.add(l);
+      },
+    );
+    for (const l of extractBashWrittenFileLines(raw)) this.fileBodyTaint.add(l);
     for (const name of extractPersonNames(raw)) this.personTaint.add(name);
   }
 
@@ -222,6 +383,16 @@ export class Redactor {
         while (at >= 0) {
           manifest.push({ field, start: at, end: at + form.length, rule_id: "secret_echo", hmac: this.mac(v) });
           text = text.slice(0, at) + "[REDACTED:secret_echo]" + text.slice(at + form.length);
+          at = text.indexOf(form, at + 1);
+        }
+      }
+    }
+    for (const line of [...this.fileBodyTaint].sort((a, b) => b.length - a.length)) {
+      for (const form of new Set([JSON.stringify(line).slice(1, -1), line])) {
+        let at = text.indexOf(form);
+        while (at >= 0) {
+          manifest.push({ field, start: at, end: at + form.length, rule_id: "file_content", hmac: this.mac(line) });
+          text = text.slice(0, at) + "[REDACTED:file_content]" + text.slice(at + form.length);
           at = text.indexOf(form, at + 1);
         }
       }
@@ -261,8 +432,21 @@ export class Redactor {
       });
     });
 
-    // 3. RFC-style `Name <email>`, git/email headers, git config user.name, and CSV name-next-to-email.
+    // 2b. Proximity fallback for nested/large JSON contact objects.
+    text = text.replace(OBJ_NAME_FIELD_RE, (match, _bs: string, _key: string, val: string, offset: number) => {
+      if (!val || isAlreadyRedacted(val) || !maybePersonName(val)) return match;
+      const window = text.slice(Math.max(0, offset - 280), Math.min(text.length, offset + match.length + 280));
+      if (!CONTACT_SIBLING_RE.test(window) || PKG_MANIFEST_HINT_RE.test(window)) return match;
+      const at = match.lastIndexOf(val);
+      return match.slice(0, at) + record(offset + at, val, "person_name") + match.slice(at + val.length);
+    });
+
+    // 3. RFC-style `Name <email>`, `Name (email)`, git/email headers, git config user.name, CSV/table rows, and role-prefixed names.
     text = text.replace(NAME_BEFORE_EMAIL_RE, (match, name: string, rest: string, offset: number) => {
+      if (isAlreadyRedacted(name)) return match;
+      return record(offset, name, "person_name") + rest;
+    });
+    text = text.replace(NAME_BEFORE_PAREN_EMAIL_RE, (match, name: string, rest: string, offset: number) => {
       if (isAlreadyRedacted(name)) return match;
       return record(offset, name, "person_name") + rest;
     });
@@ -283,6 +467,11 @@ export class Redactor {
     text = text.replace(CSV_NAME_AFTER_EMAIL_RE, (match, pre: string, name: string, offset: number) => {
       if (isAlreadyRedacted(name)) return match;
       return pre + record(offset + pre.length, name, "person_name");
+    });
+    text = text.replace(ROLE_PERSON_NAME_RE, (match, name: string, offset: number) => {
+      if (isAlreadyRedacted(name) || !maybeProsePersonName(name)) return match;
+      const at = match.lastIndexOf(name);
+      return match.slice(0, at) + record(offset + at, name, "person_name") + match.slice(at + name.length);
     });
 
     return text;
@@ -420,7 +609,13 @@ export function secretValues(v: unknown): string[] {
 
 export const commandDenied = (cmd: string | undefined) => !!cmd && COMMAND_DENYLIST.some((r) => r.test(cmd));
 
-function structural(raw: string, ctx: StructuralContext, manifest: RedactionSpan[], onSecret?: (v: unknown) => void): string {
+function structural(
+  raw: string,
+  ctx: StructuralContext,
+  manifest: RedactionSpan[],
+  onSecret?: (v: unknown) => void,
+  onFileBody?: (v: unknown) => void,
+): string {
   let obj: any;
   try {
     obj = JSON.parse(raw);
@@ -429,10 +624,19 @@ function structural(raw: string, ctx: StructuralContext, manifest: RedactionSpan
   }
   let changed = false;
   const SECRET_REASONS = new Set(["denylisted_command_output", "secret_file_search", "secret_file_body"]);
+  const FILE_REASONS = new Set(["file_body", "secret_file_body"]);
   const drop = (o: any, k: string, reason: string) => {
     if (o && k in o && o[k] !== undefined && o[k] !== null && o[k] !== "") {
       if (SECRET_REASONS.has(reason)) onSecret?.(o[k]);
+      if (FILE_REASONS.has(reason)) onFileBody?.(o[k]);
       o[k] = omittedMarker(o[k], reason);
+      changed = true;
+      manifest.push({ field: k, start: -1, end: -1, rule_id: `structural:${reason}`, hmac: "" });
+    }
+  };
+  const dropFixed = (o: any, k: string, reason: string) => {
+    if (o && k in o && o[k] !== undefined && o[k] !== null && o[k] !== "") {
+      o[k] = `[feedbackax:omitted ${reason}]`;
       changed = true;
       manifest.push({ field: k, start: -1, end: -1, rule_id: `structural:${reason}`, hmac: "" });
     }
@@ -452,6 +656,11 @@ function structural(raw: string, ctx: StructuralContext, manifest: RedactionSpan
       drop(obj, "tool_response", "denylisted_command_output");
       drop(obj, "error", "denylisted_command_output");
     }
+    if (tool === "Bash" && isDraftInspectionCommand(obj.tool_input?.command)) {
+      drop(obj.tool_input, "command", "draft_inspection");
+      drop(obj, "tool_response", "draft_inspection");
+      dropFixed(obj, "error", "draft_inspection");
+    }
     if (SEARCH_TOOLS.has(tool) && searchHitsSecret(obj.tool_input, obj.tool_response)) drop(obj, "tool_response", "secret_file_search");
     drop(obj, "last_assistant_message", "assistant_text");
   }
@@ -461,10 +670,17 @@ function structural(raw: string, ctx: StructuralContext, manifest: RedactionSpan
     for (const b of content) {
       if (b?.type === "thinking") drop(b, "thinking", "thinking");
       if (b?.type === "tool_use" && (FILE_TOOLS.has(b.name) || SECRET_PATH.test(String(b.input?.file_path ?? "")))) for (const k of fileBodyKeys) drop(b.input, k, "file_body");
+      if (b?.type === "tool_use" && b.name === "Bash" && isDraftInspectionCommand(b.input?.command)) {
+        drop(b.input, "command", "draft_inspection");
+      }
       if (b?.type === "tool_result") {
         const tool = ctx.toolNameOf(b.tool_use_id);
         if (tool && FILE_TOOLS.has(tool)) drop(b, "content", secretPathOf(ctx, b.tool_use_id) ? "secret_file_body" : "file_body");
         if (tool === "Bash" && commandDenied(ctx.commandOf(b.tool_use_id))) drop(b, "content", "denylisted_command_output");
+        if (tool === "Bash" && isDraftInspectionCommand(ctx.commandOf(b.tool_use_id))) {
+          if (b.is_error === true) dropFixed(b, "content", "draft_inspection");
+          else drop(b, "content", "draft_inspection");
+        }
         if (tool && SEARCH_TOOLS.has(tool) && searchHitsSecret(ctx.inputOf?.(b.tool_use_id), b.content)) drop(b, "content", "secret_file_search");
       }
     }
@@ -473,6 +689,7 @@ function structural(raw: string, ctx: StructuralContext, manifest: RedactionSpan
       const tools = ids.map((id: string) => ctx.toolNameOf(id));
       if (tools.some((t: string | undefined) => t && FILE_TOOLS.has(t))) drop(obj, "toolUseResult", ids.some((id: string) => secretPathOf(ctx, id)) ? "secret_file_body" : "file_body");
       else if (ids.some((id: string) => commandDenied(ctx.commandOf(id)))) drop(obj, "toolUseResult", "denylisted_command_output");
+      else if (ids.some((id: string) => isDraftInspectionCommand(ctx.commandOf(id)))) drop(obj, "toolUseResult", "draft_inspection");
       else if (ids.some((id: string) => SEARCH_TOOLS.has(ctx.toolNameOf(id) ?? "") && searchHitsSecret(ctx.inputOf?.(id), obj.toolUseResult))) drop(obj, "toolUseResult", "secret_file_search");
     }
   }

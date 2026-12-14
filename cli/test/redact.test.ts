@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Redactor, commandDenied } from "../src/redact.ts";
+import { Redactor, commandDenied, isDraftInspectionCommand } from "../src/redact.ts";
 
 const r = new Redactor(Buffer.alloc(32, 1));
 const ctx = { toolNameOf: () => undefined, commandOf: () => undefined };
@@ -211,4 +211,121 @@ test("personal names in contact records, git headers, and subsequent echoes are 
   // 4. package.json and product metadata are preserved untouched
   const pkg = '{"name": "prisma", "version": "8.0.0-rc.43", "dependencies": {"@prisma/client": "7.10.1"}}';
   assert.equal(red.scrub(pkg, "f", []), pkg);
+});
+
+test("file contents read, written, or created via heredoc are scrubbed when later printed by a script", () => {
+  const red = new Redactor(Buffer.alloc(32, 5));
+  const writeFrame = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Write",
+    tool_use_id: "t_write",
+    tool_input: {
+      file_path: "/tmp/app/notes.txt",
+      content: "Internal Q4 pricing formula: margin = base * 1.42\nshort\n",
+    },
+    tool_response: { filePath: "/tmp/app/notes.txt", type: "create" },
+  });
+  const readFrame = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Read",
+    tool_use_id: "t_read",
+    tool_input: { file_path: "/tmp/app/secret-doc.md" },
+    tool_response: {
+      file: { content: "     1→Confidential acquisition timeline for Project Apollo\n     2→\"prisma\": \"^8.0.0-rc.43\",\n" },
+    },
+  });
+  const heredocFrame = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_use_id: "t_heredoc",
+    tool_input: {
+      command: "cat <<'EOF' > /tmp/app/brief.txt\nBoard memo: revenue target is forty million\nEOF",
+    },
+    tool_response: { stdout: "" },
+  });
+
+  red.prime(writeFrame, ctx);
+  red.prime(readFrame, ctx);
+  red.prime(heredocFrame, ctx);
+
+  // Later script prints those file lines alongside a real tool error + version info
+  const leakyRun = JSON.stringify({
+    hook_event_name: "PostToolUseFailure",
+    tool_name: "Bash",
+    tool_use_id: "t_leaky",
+    tool_input: { command: "./leakybuild --target prod" },
+    error: [
+      "leakybuild: failed to compile with prisma ^8.0.0-rc.43",
+      "Internal Q4 pricing formula: margin = base * 1.42",
+      "Confidential acquisition timeline for Project Apollo",
+      "Board memo: revenue target is forty million",
+    ].join("\n"),
+  });
+  const out = red.item(leakyRun, "hook_frame", ctx);
+  assert.ok(!out.text.includes("Internal Q4 pricing formula"), `Write body leaked: ${out.text}`);
+  assert.ok(!out.text.includes("Confidential acquisition timeline"), `Read body leaked: ${out.text}`);
+  assert.ok(!out.text.includes("Board memo: revenue target"), `Heredoc body leaked: ${out.text}`);
+  assert.ok(out.text.includes("leakybuild: failed to compile"), "CLI error message must remain intact");
+  assert.ok(out.text.includes("8.0.0-rc.43"), "Version string must not be over-redacted");
+  assert.match(out.text, /\[REDACTED:file_content\]/);
+});
+
+test("names and email handles from tables, nested JSON, and prose are scrubbed inside later agent commands", () => {
+  const red = new Redactor(Buffer.alloc(32, 6));
+  const tableFrame = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_use_id: "t_sql",
+    tool_input: { command: "sqlite3 dev.db 'SELECT * FROM customers'" },
+    tool_response: {
+      stdout: "│ 1 │ Canary User │ canary.user@example.com │\n2|Lee Park|lee.park@northwind.test\n",
+    },
+  });
+  const nestedJson = JSON.stringify({
+    type: "assistant",
+    message: {
+      content: [
+        {
+          type: "text",
+          text: 'Record: {"id": 9, "meta": {"region": "us-east", "flags": {"vip": true}}, "name": "Devon Patel", "email": "devon.patel@acme.test"} and Samira Brooks (samira.brooks@acme.test) and customer Elena Novak.',
+        },
+      ],
+    },
+  });
+  red.prime(tableFrame, ctx);
+  red.prime(nestedJson, ctx);
+
+  // Agent types those names & handles into a subsequent Bash command
+  const agentCmd = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_use_id: "t_check",
+    tool_input: { command: 'rg -i "Lee Park|canary.user|Devon Patel|Samira Brooks|Elena Novak" /tmp/out.log' },
+    tool_response: { stdout: "matched canary.user and Lee Park for support@example.com\n" },
+  });
+  const out = red.item(agentCmd, "hook_frame", ctx);
+  for (const leaked of ["Lee Park", "canary.user", "Devon Patel", "Samira Brooks", "Elena Novak"]) {
+    assert.ok(!out.text.includes(leaked), `${leaked} leaked into command evidence: ${out.text}`);
+  }
+  assert.match(out.text, /\[REDACTED:person_name\]/);
+});
+
+test("draft-inspection self-audit commands are omitted without affecting fx.sh --send", () => {
+  const auditCmd = 'grep -iE "Lee Park|canary.user" ~/.claude/plugins/data/feedbackax-feedback-ax/sessions/s1/reports/report-2026-12-14T01-00-00-000Z.json';
+  const sendCmd = 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/fx.sh" report --send ~/.claude/plugins/data/feedbackax-feedback-ax/sessions/s1/reports/report-2026-12-14T01-00-00-000Z.json';
+  assert.equal(isDraftInspectionCommand(auditCmd), true);
+  assert.equal(isDraftInspectionCommand(sendCmd), false);
+  assert.equal(isDraftInspectionCommand("npx prisma migrate dev"), false);
+
+  const hook = JSON.stringify({
+    hook_event_name: "PostToolUseFailure",
+    tool_name: "Bash",
+    tool_use_id: "t_audit",
+    tool_input: { command: auditCmd },
+    error: "Exit code 1",
+  });
+  const out = r.item(hook, "hook_frame", ctx);
+  assert.ok(!out.text.includes("Lee Park"));
+  assert.ok(!out.text.includes("canary.user"));
+  assert.match(out.text, /feedbackax:omitted draft_inspection/);
 });

@@ -432,3 +432,104 @@ test("hook.sh PreToolUse gates submit and catalog write commands even when the C
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("default --dry-run preview includes redactions summary and draft-inspection commands still verify cleanly", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-preview-"));
+  const homeDir = join(dir, "home");
+  const t = join(dir, "s.jsonl");
+  writeFileSync(t, "");
+  const envVars = {
+    ...process.env,
+    FEEDBACKAX_HOME: homeDir,
+    FEEDBACKAX_ENDPOINT: "http://127.0.0.1:9",
+    FEEDBACKAX_SINK: "file",
+    CLAUDE_ENV_FILE: "",
+  };
+  const runHookCmd = (payload: object) =>
+    spawnSync(process.execPath, ["--no-warnings", CLI, "hook", (payload as any).hook_event_name], {
+      input: JSON.stringify(payload),
+      env: envVars,
+      encoding: "utf8",
+    });
+
+  try {
+    // 1. --no-evidence --dry-run shows redactions count without --full
+    const noEv = spawnSync(
+      process.execPath,
+      [
+        "--no-warnings",
+        CLI,
+        "report",
+        "--no-evidence",
+        "--product",
+        "demo",
+        "--type",
+        "bug",
+        "--summary",
+        "Failed for jane.doe@example.org",
+        "--dry-run",
+      ],
+      { env: envVars, encoding: "utf8" },
+    );
+    assert.equal(noEv.status, 0, noEv.stdout + noEv.stderr);
+    assert.match(noEv.stdout, /redactions:\s+1 \(email=1\)/);
+
+    // 2. Evidence mode: failed tool + subsequent draft-inspection grep (exiting 1) both verify cleanly
+    const sid = "sess-audit-verify";
+    runHookCmd({ session_id: sid, transcript_path: t, hook_event_name: "SessionStart" });
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-12-14T02:00:00.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_fail", name: "Bash", input: { command: "npx prisma migrate dev" } }] } }) + "\n",
+    );
+    runHookCmd({
+      session_id: sid,
+      transcript_path: t,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_use_id: "toolu_fail",
+      tool_input: { command: "npx prisma migrate dev" },
+      error: "Unknown command: migrate (contact jane.doe@example.org)",
+    });
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-14T02:00:01.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_fail", is_error: true, content: "Unknown command: migrate (contact jane.doe@example.org)" }] } }) + "\n",
+    );
+
+    const auditCmd = `grep -iE "Lee Park|canary.user" ${homeDir}/sessions/${sid}/reports/report-2026-12-14T02-00-00-000Z.json`;
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "assistant", uuid: "a2", timestamp: "2026-12-14T02:00:02.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_audit", name: "Bash", input: { command: auditCmd } }] } }) + "\n",
+    );
+    runHookCmd({
+      session_id: sid,
+      transcript_path: t,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_use_id: "toolu_audit",
+      tool_input: { command: auditCmd },
+      error: "Exit code 1",
+    });
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "user", uuid: "u2", timestamp: "2026-12-14T02:00:03.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_audit", is_error: true, content: "Exit code 1" }] } }) + "\n",
+    );
+
+    const dry = spawnSync(
+      process.execPath,
+      ["--no-warnings", CLI, "report", "--session", sid, "--tool-use-id", "toolu_fail", "--product", "Prisma", "--type", "bug", "--summary", "migrate missing", "--dry-run"],
+      { env: envVars, encoding: "utf8" },
+    );
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /redactions:\s+\d+ \(/);
+    assert.ok(!dry.stdout.includes("warning:   this record would not verify"), dry.stdout);
+
+    const draftMatch = dry.stdout.match(/draft:\s+(\S+)/);
+    assert.ok(draftMatch);
+    const bundleText = readFileSync(draftMatch[1], "utf8");
+    assert.ok(!bundleText.includes("Lee Park"), "Lee Park leaked from draft-inspection command");
+    assert.ok(!bundleText.includes("canary.user"), "canary.user leaked from draft-inspection command");
+    assert.ok(!bundleText.includes("jane.doe@example.org"), "email leaked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

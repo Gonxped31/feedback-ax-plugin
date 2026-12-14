@@ -344,7 +344,14 @@ export function buildBundle(o: ReportOptions): Bundle {
 
   if (o.noEvidence) {
     const red = new Redactor(hmacKey());
-    const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
+    const counts: Record<string, number> = {};
+    const scrub = (s: string | undefined) => {
+      if (s === undefined) return undefined;
+      const m: { rule_id: string }[] = [];
+      const out = red.scrub(s, "report", m as any);
+      for (const span of m) counts[span.rule_id] = (counts[span.rule_id] ?? 0) + 1;
+      return out;
+    };
     const report: ReportFields = {
       product: productVal,
       type: o.fields.type ?? "bug",
@@ -362,6 +369,7 @@ export function buildBundle(o: ReportOptions): Bundle {
         session: o.session ?? null,
         cited: [],
         no_evidence: true,
+        redactions: counts,
         local_checks: { ok: true, problems: [] },
       },
     };
@@ -505,7 +513,13 @@ export function buildBundle(o: ReportOptions): Bundle {
   };
 
   const first = hooks.find(({ h }) => h.tool_use_id === anchors[0] && h.hook_event_name?.startsWith("PostToolUse"))?.h;
-  const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
+  const scrub = (s: string | undefined) => {
+    if (s === undefined) return undefined;
+    const m: { rule_id: string }[] = [];
+    const out = red.scrub(s, "report", m as any);
+    for (const span of m) bump(span.rule_id);
+    return out;
+  };
   const firstCmd = typeof (first?.tool_input as any)?.command === "string" ? (first!.tool_input as any).command : first?.tool_name;
   const report: ReportFields = {
     product: productVal,
@@ -572,13 +586,19 @@ export function previewText(b: Bundle, full = false, draftPath?: string): string
   } else {
     out.push("  evidence:  none (--no-evidence; report will be marked unverified)");
   }
+  const redactionEntries = Object.entries((p.redactions ?? {}) as Record<string, number>).filter(([, v]) => v > 0);
+  const totalRedactions = redactionEntries.reduce((sum, [, v]) => sum + v, 0);
+  const redactionsSummary =
+    totalRedactions > 0
+      ? `${totalRedactions} (${redactionEntries.map(([k, v]) => `${k}=${v}`).join(", ")})`
+      : "none";
+  out.push(`  redactions: ${redactionsSummary}`);
   if (draftPath) out.push(`  draft:     ${draftPath}`);
   if (!p.local_checks.ok) {
     out.push(`  warning:   this record would not verify:${p.local_checks.problems.map((x: string) => `\n    - ${x}`).join("")}`);
   }
   if (!full || !b.evidence) return out.join("\n");
   out.push(
-    `  redactions: ${Object.entries(p.redactions).map(([k, v]) => `${k}=${v}`).join(" ") || "none"}`,
     `  local check: ${p.local_checks.ok ? "would verify" : "would not verify"}`,
     "  cited calls:",
   );

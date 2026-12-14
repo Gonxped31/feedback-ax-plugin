@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6
+
+- Added `file_body` echo tainting (`Read`/`Write`/`Edit`/`MultiEdit`/`NotebookEdit` and Bash file-write heredocs) so file contents later printed by a script or quoted in output are redacted as `[REDACTED:file_content]` without harming CLI error messages or package versions.
+- Extended personal-name and handle redaction to email local-parts (e.g. `canary.user`, `lee.park`), pipe/table rows (`|` / `│`), `Name (email)` parentheses, nested JSON contact objects, and role-prefixed mentions so names typed into subsequent agent commands are scrubbed.
+- Structurally omitted draft-inspection self-audit commands (e.g. `grep ... report-*.json` under the plugin data dir) symmetrically across hook frames and transcripts while preserving evidence verification.
+- Included the `redactions:` count and breakdown in default `--dry-run` preview output (both with evidence and `--no-evidence`) without requiring `--full`.
+- Updated uninstall docs (`site/install.md` and `plugins/feedbackax/README.md`) to include `claude plugin marketplace remove feedback-ax` and accurately describe automatic data directory cleanup.
+
 ## 0.1.5
 
 - Added structured personal-name and PII redaction (contact/customer JSON objects with email/phone siblings in both raw and JSON-escaped stdout, explicit PII fields like `customer`/`first_name`/`fullName`, RFC/git `Author:` headers, CSV rows next to emails, and cross-turn `personTaint` echo scrubbing) without affecting package/product names.
